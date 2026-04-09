@@ -1,0 +1,5 @@
+{
+  "name": "CyberGuard SOC",
+  "description": "Internal cybersecurity incident management platform for Security Operations Centers.",
+  "requestFramePermissions": []
+}

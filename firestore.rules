@@ -1,0 +1,132 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId}
+    // Fields:
+    //   - name: string (required)
+    //   - email: string (required, email format)
+    //   - role: string (required, enum: ['admin', 'analyst', 'reporter'])
+    //
+    // Collection: incidents
+    // Document ID: {incidentId}
+    // Fields:
+    //   - ticketCode: string (required)
+    //   - title: string (required, 1-200 chars)
+    //   - description: string (required, 1-5000 chars)
+    //   - severity: string (required, enum: ['low', 'medium', 'high', 'critical'])
+    //   - status: string (required, enum: ['open', 'in-progress', 'resolved', 'closed'])
+    //   - source: string (required)
+    //   - destination: string (required)
+    //   - packetInfo: string (optional)
+    //   - reporterId: string (required, matches auth.uid)
+    //   - reporterName: string (required)
+    //   - analystId: string (optional)
+    //   - analystName: string (optional)
+    //   - createdAt: timestamp (required)
+    //   - updatedAt: timestamp (required)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasRole(role) {
+      return isAuthenticated() && getUserData().role == role;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        getUserData().role == 'admin' ||
+        (request.auth.token.email == "mameabdouaziz.02@gmail.com" && request.auth.token.email_verified == true)
+      );
+    }
+
+    function isAnalyst() {
+      return hasRole('analyst') || isAdmin();
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['name', 'email', 'role']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             isValidEmail(data.email) &&
+             data.role in ['admin', 'analyst', 'reporter'];
+    }
+
+    function isValidIncident(data) {
+      return data.keys().hasAll(['ticketCode', 'title', 'description', 'severity', 'status', 'source', 'destination', 'reporterId', 'reporterName', 'createdAt', 'updatedAt']) &&
+             data.ticketCode is string &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+             data.description is string && data.description.size() > 0 && data.description.size() <= 5000 &&
+             data.severity in ['low', 'medium', 'high', 'critical'] &&
+             data.status in ['open', 'in-progress', 'resolved', 'closed'] &&
+             data.source is string &&
+             data.destination is string &&
+             data.reporterId is string &&
+             data.reporterName is string &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      // Users can read their own profile, or analysts/admins can read all profiles
+      allow read: if isOwner(userId) || isAnalyst();
+      
+      // Users can create their own profile (default to reporter unless admin)
+      allow create: if isOwner(userId) && isValidUser(request.resource.data) && 
+                    (request.resource.data.role == 'reporter' || isAdmin());
+      
+      // Only admins can update roles
+      allow update: if isAuthenticated() && isValidUser(request.resource.data) && (
+        (isOwner(userId) && request.resource.data.role == resource.data.role) ||
+        isAdmin()
+      );
+    }
+
+    match /incidents/{incidentId} {
+      // All authenticated users can read incidents
+      allow read: if isAuthenticated();
+      
+      // Any authenticated user can report an incident
+      allow create: if isAuthenticated() && 
+                    isValidIncident(request.resource.data) && 
+                    request.resource.data.reporterId == request.auth.uid;
+      
+      // Analysts can update any incident (status, assignment)
+      // Reporters can only update their own incidents if they are still 'open'
+      allow update: if isAuthenticated() && isValidIncident(request.resource.data) && (
+        isAnalyst() || 
+        (request.auth.uid == resource.data.reporterId && resource.data.status == 'open')
+      );
+      
+      // Only admins can delete incidents
+      allow delete: if isAdmin();
+    }
+  }
+}
